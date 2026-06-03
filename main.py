@@ -1,6 +1,15 @@
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+import logging
+import traceback
 
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Vercel + FastAPI",
@@ -9,28 +18,85 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.error(
+        "Unhandled exception on %s %s: %s\n%s",
+        request.method,
+        request.url.path,
+        exc,
+        traceback.format_exc(),
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    logger.warning(
+        "Validation error on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc.errors(),
+    )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": "Validation error",
+            "errors": [
+                {
+                    "field": " -> ".join(str(loc) for loc in err.get("loc", [])),
+                    "message": err.get("msg", "Invalid value"),
+                }
+                for err in exc.errors()
+            ],
+        },
+    )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    logger.warning(
+        "HTTP %d on %s %s: %s",
+        exc.status_code,
+        request.method,
+        request.url.path,
+        exc.detail,
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+    )
+
+
+SAMPLE_ITEMS = {
+    1: {"id": 1, "name": "Sample Item 1", "value": 100},
+    2: {"id": 2, "name": "Sample Item 2", "value": 200},
+    3: {"id": 3, "name": "Sample Item 3", "value": 300},
+}
+
+
 @app.get("/api/data")
 def get_sample_data():
     return {
-        "data": [
-            {"id": 1, "name": "Sample Item 1", "value": 100},
-            {"id": 2, "name": "Sample Item 2", "value": 200},
-            {"id": 3, "name": "Sample Item 3", "value": 300}
-        ],
-        "total": 3,
-        "timestamp": "2024-01-01T00:00:00Z"
+        "data": list(SAMPLE_ITEMS.values()),
+        "total": len(SAMPLE_ITEMS),
+        "timestamp": "2024-01-01T00:00:00Z",
     }
 
 
 @app.get("/api/items/{item_id}")
 def get_item(item_id: int):
+    if item_id < 1:
+        raise HTTPException(status_code=400, detail="item_id must be a positive integer")
+    item = SAMPLE_ITEMS.get(item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Item with id {item_id} not found")
     return {
-        "item": {
-            "id": item_id,
-            "name": "Sample Item " + str(item_id),
-            "value": item_id * 100
-        },
-        "timestamp": "2024-01-01T00:00:00Z"
+        "item": item,
+        "timestamp": "2024-01-01T00:00:00Z",
     }
 
 
